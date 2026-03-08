@@ -1,0 +1,312 @@
+{
+  "name": "Token-Optimised AI Workflow Template",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        250,
+        300
+      ],
+      "webhookId": "token-optimised-trigger"
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "claude-haiku-4-5",
+        "messages": {
+          "values": [
+            {
+              "content": "=Classify this request into one of these categories: [simple_answer, needs_research, needs_generation, out_of_scope]. Reply with ONLY the category name, nothing else.\n\nRequest: {{ $json.body.message }}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokensToSample": 20
+        }
+      },
+      "id": "haiku-classifier",
+      "name": "Haiku: Classify Request",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        450,
+        300
+      ],
+      "notes": "Use cheapest/fastest model for routing. Max 20 tokens - we only need the category label."
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.content }}",
+                    "rightValue": "simple_answer",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "simple"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.content }}",
+                    "rightValue": "needs_generation",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "generation"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.content }}",
+                    "rightValue": "out_of_scope",
+                    "operator": {
+                      "type": "string",
+                      "operation": "contains"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "reject"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "router",
+      "name": "Route by Classification",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        650,
+        300
+      ],
+      "notes": "Route to cheapest path. Only complex generation tasks reach Sonnet."
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "claude-haiku-4-5",
+        "messages": {
+          "values": [
+            {
+              "content": "=Answer this question concisely in 1-2 sentences: {{ $('Webhook Trigger').item.json.body.message }}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokensToSample": 150
+        }
+      },
+      "id": "haiku-simple-answer",
+      "name": "Haiku: Simple Answer",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        850,
+        150
+      ],
+      "notes": "Simple answers: use Haiku, cap at 150 tokens."
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "claude-sonnet-4-5",
+        "messages": {
+          "values": [
+            {
+              "content": "={{ $('Webhook Trigger').item.json.body.system_prompt || 'You are a helpful assistant.' }}"
+            },
+            {
+              "content": "={{ $('Webhook Trigger').item.json.body.message }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "maxTokensToSample": 1024
+        }
+      },
+      "id": "sonnet-generation",
+      "name": "Sonnet: Generate Content",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.2,
+      "position": [
+        850,
+        300
+      ],
+      "notes": "Only complex generation reaches Sonnet. Cap at 1024 tokens unless explicitly needed."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"result\": {{ JSON.stringify($json.content) }}, \"model_used\": \"claude-haiku\", \"tokens_saved\": \"~85% vs using Sonnet for routing\"}"
+      },
+      "id": "respond-simple",
+      "name": "Respond: Simple",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"result\": {{ JSON.stringify($json.content) }}, \"model_used\": \"claude-sonnet\"}"
+      },
+      "id": "respond-generation",
+      "name": "Respond: Generation",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"error\": \"Request out of scope\", \"tokens_used\": 20}"
+      },
+      "id": "respond-reject",
+      "name": "Respond: Out of Scope",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1050,
+        450
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Haiku: Classify Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Haiku: Classify Request": {
+      "main": [
+        [
+          {
+            "node": "Route by Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Classification": {
+      "simple": [
+        [
+          {
+            "node": "Haiku: Simple Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "generation": [
+        [
+          {
+            "node": "Sonnet: Generate Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ],
+      "reject": [
+        [
+          {
+            "node": "Respond: Out of Scope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Haiku: Simple Answer": {
+      "main": [
+        [
+          {
+            "node": "Respond: Simple",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sonnet: Generate Content": {
+      "main": [
+        [
+          {
+            "node": "Respond: Generation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "description": "Token-optimised AI workflow pattern. Uses Claude Haiku for classification/routing (20 tokens per request) and only routes complex generation tasks to Claude Sonnet. Estimated 70-85% token cost reduction vs routing everything through Sonnet. Pattern: classify cheap -> route -> use appropriate model.",
+    "tokenOptimisationNotes": [
+      "Haiku classifier uses max 20 tokens - just enough for a category label",
+      "Simple answers capped at 150 tokens via Haiku",
+      "Only generation tasks use Sonnet, capped at 1024 tokens",
+      "Out-of-scope requests rejected before any expensive model call",
+      "System prompts should be stable and short to benefit from Anthropic prompt caching",
+      "Never pass large JSON objects as context - extract only the fields Claude needs"
+    ]
+  }
+}
